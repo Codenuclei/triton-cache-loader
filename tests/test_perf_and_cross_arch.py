@@ -420,7 +420,7 @@ def test_cuda_visible_devices_multi_gpu_logical_vs_physical_index(
     monkeypatch.setattr(
         gpu_mod,
         "_load_shared_lib",
-        lambda cands: fake_nvml if any("nvml" in c for c in cands) else fake_cuda,
+        lambda cands: fake_nvml if any("nvml" in c or "nvidia-ml" in c for c in cands) else fake_cuda,
     )
 
     devices = gpu_mod._probe_nvidia_ctypes()

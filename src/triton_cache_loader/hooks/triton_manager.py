@@ -27,11 +27,16 @@ def _safe_child_path(base_dir: Path, filename: str) -> Path:
     if not filename or not filename.strip():
         raise ValueError(f"Refusing path outside cache directory: {filename!r}")
     rel_posix = filename.replace("\\", "/")
+    if rel_posix.startswith("/") or (len(rel_posix) >= 2 and rel_posix[1] == ":"):
+        raise ValueError(f"Refusing path outside cache directory: {filename!r}")
+    raw_parts = rel_posix.split("/")
+    if any(part in ("", ".", "..") for part in raw_parts):
+        raise ValueError(f"Refusing path outside cache directory: {filename!r}")
     parts = PurePosixPath(rel_posix).parts
-    if not parts or parts == (".",):
+    if not parts or any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"Refusing path outside cache directory: {filename!r}")
     base_resolved = base_dir.resolve()
-    candidate = (base_resolved / filename).resolve()
+    candidate = base_resolved.joinpath(*parts).resolve()
     if candidate == base_resolved or not candidate.is_relative_to(base_resolved):
         raise ValueError(f"Refusing path outside cache directory: {filename!r}")
     return candidate
