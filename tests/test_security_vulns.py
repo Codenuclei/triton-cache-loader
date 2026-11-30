@@ -8,7 +8,6 @@ Tests are divided into:
 
 from __future__ import annotations
 
-import _winapi
 import functools
 import http.server
 import json
@@ -67,6 +66,8 @@ def _reset_global_state():
 def _make_junction(target: Path, link: Path) -> None:
     """Create a directory link without elevated privileges (NTFS junction on Windows)."""
     if sys.platform == "win32":
+        import _winapi
+
         _winapi.CreateJunction(str(target), str(link))
     else:
         os.symlink(target, link, target_is_directory=True)
