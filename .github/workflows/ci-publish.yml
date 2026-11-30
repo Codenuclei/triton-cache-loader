@@ -29,7 +29,7 @@ jobs:
 
       - name: Install package in editable dev mode
         run: |
-          uv venv
+          uv venv --clear
           uv pip install --python .venv -e ".[dev]"
 
       - name: Run full pytest suite

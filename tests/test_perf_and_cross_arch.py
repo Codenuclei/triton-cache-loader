@@ -279,11 +279,11 @@ def test_cpu_isa_variants_and_host_avx2() -> None:
     assert _select_isa_tier("aarch64", ()) == "neon"
 
     host_cpu = probe_cpu()
-    assert host_cpu.arch == "x86_64"
-    assert host_cpu.isa_tier == "avx2"
-    assert host_cpu.logical_cores == 12
+    assert host_cpu.arch in ("x86_64", "aarch64")
+    assert host_cpu.isa_tier in ("avx512", "avx2", "avx", "sse2", "neon", "sve", "generic")
+    assert host_cpu.logical_cores == (os.cpu_count() or 1)
     fp = build_cpu_fingerprint(host_cpu, "none")
-    assert fp.arch == "x86_64-avx2"
+    assert fp.arch == f"{host_cpu.arch}-{host_cpu.isa_tier}"
 
 
 # ---------------------------------------------------------------------------
@@ -302,13 +302,19 @@ def test_cuda_visible_devices_empty_minus_one_and_whitespace(
         topo = probe_system()
         assert topo.active_fingerprint.backend == "cpu"
 
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    baseline = probe_gpus()
+
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", " 0 , ")
     assert _parse_cuda_visible_devices() == [0]
     gpus = probe_gpus()
-    assert len(gpus) == 1
-    assert gpus[0].index == 0
-    assert gpus[0].physical_index == 0
-    assert gpus[0].arch == "sm_86"
+    if baseline:
+        assert len(gpus) == 1
+        assert gpus[0].index == 0
+        assert gpus[0].physical_index == 0
+        assert gpus[0].arch == baseline[0].arch
+    else:
+        assert gpus == []
 
 
 def test_cuda_visible_devices_uuid_and_mig_filtering(
