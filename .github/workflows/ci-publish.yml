@@ -1,0 +1,95 @@
+name: CI & PyPI Release
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package in editable dev mode
+        run: |
+          uv venv
+          uv pip install --python .venv -e ".[dev]"
+
+      - name: Run full pytest suite
+        shell: pwsh
+        if: runner.os == 'Windows'
+        run: .venv\Scripts\pytest.exe -v
+
+      - name: Run full pytest suite (POSIX)
+        if: runner.os != 'Windows'
+        run: .venv/bin/pytest -v
+
+  build:
+    name: Build & Verify Wheel + SDist
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Verify built wheel installs .pth auto-hook and CLI cleanly
+        run: |
+          uv venv .wheel-test
+          uv pip install --python .wheel-test dist/*.whl
+          .wheel-test/bin/python -c "from triton_cache_loader.hooks.import_hook import is_lazy_hook_installed; assert is_lazy_hook_installed()"
+          .wheel-test/bin/triton-cache-loader probe --json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-artifacts
+          path: dist/
+
+  publish-pypi:
+    name: Publish to PyPI (Trusted Publisher)
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/triton-cache-loader
+    permissions:
+      id-token: write
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-artifacts
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Attach distributions to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

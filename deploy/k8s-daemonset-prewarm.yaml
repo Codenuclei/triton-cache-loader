@@ -1,0 +1,221 @@
+# Kubernetes pre-warming manifests for triton-cache-loader:
+# 1. DaemonSet (`triton-cache-prewarm`): watches GPU nodes and atomically hydrates
+#    the node-local NVMe TRITON_CACHE_DIR based on probed GPU arch / node labels.
+# 2. Inference Deployment template (`triton-inference-worker`): runs an InitContainer
+#    gate (`triton-cache-loader preload` + `triton-cache-loader health --policy strict`)
+#    before starting the latency-critical serving container with `fail_on_miss`.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: triton-cache-loader-config
+  namespace: ml-serving
+data:
+  TRITON_CACHE_LOADER_STORE: "/mnt/nvme/triton-cache-store"
+  TRITON_CACHE_DIR: "/mnt/nvme/triton-cache"
+  TRITON_CACHE_LOADER_REMOTE: "https://artifacts.internal/triton-bundles"
+  TRITON_CACHE_LOADER_VERIFY_SHA256: "1"
+  TRITON_CACHE_LOADER_EXACT_TRITON: "1"
+  TRITON_CACHE_LOADER_EXACT_DRIVER: "0"
+  TRITON_CACHE_LOADER_TIMEOUT_S: "15.0"
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: triton-cache-prewarm
+  namespace: ml-serving
+  labels:
+    app.kubernetes.io/name: triton-cache-prewarm
+    app.kubernetes.io/component: cache-prewarmer
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: triton-cache-prewarm
+  updateStrategy:
+    type: RollingUpdate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: triton-cache-prewarm
+    spec:
+      # Schedule only on GPU-equipped nodes (NVIDIA GPU Feature Discovery labels)
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      # Avoid stealing GPU memory from inference pods; NVML/nvcuda probing works
+      # with NVIDIA runtime visibility without reserving a full schedulable GPU,
+      # or request 1 GPU only if device-plugin isolation requires it.
+      containers:
+        - name: prewarmer
+          image: triton-serving:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -lc
+            - |
+              set -euo pipefail
+              echo "[prewarm] Node GPU product=${NODE_GPU_PRODUCT:-unknown} expected_arch_id=${NODE_ARCH_ID:-auto}"
+              triton-cache-loader probe --json
+              triton-cache-loader preload \
+                --store "${TRITON_CACHE_LOADER_STORE}" \
+                --cache-dir "${TRITON_CACHE_DIR}" \
+                --remote "${TRITON_CACHE_LOADER_REMOTE}"
+              triton-cache-loader health --policy strict --json
+              echo "[prewarm] Node-local NVMe TRITON_CACHE_DIR synchronized. Standing by for periodic verification."
+              while true; do
+                sleep 300
+                triton-cache-loader health --policy rehydrate --json
+              done
+          envFrom:
+            - configMapRef:
+                name: triton-cache-loader-config
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            # Optional node labels populated by GPU Feature Discovery / fleet labeler:
+            # e.g. nvidia.com/gpu.product=NVIDIA-H100-80GB-HBM3, triton.cache/arch-id=<24-hex>
+            - name: NODE_GPU_PRODUCT
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['nvidia.com/gpu.product']
+            - name: NODE_ARCH_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['triton.cache/arch-id']
+            - name: TRITON_CACHE_LOADER_MODE
+              value: "strict_preload"
+            - name: TRITON_CACHE_LOADER_SYNC_POLICY
+              value: "rehydrate"
+            - name: NVIDIA_VISIBLE_DEVICES
+              value: "all"
+            - name: NVIDIA_DRIVER_CAPABILITIES
+              value: "compute,utility"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          volumeMounts:
+            - name: nvme-triton-cache
+              mountPath: /mnt/nvme/triton-cache
+            - name: nvme-triton-store
+              mountPath: /mnt/nvme/triton-cache-store
+          readinessProbe:
+            exec:
+              command:
+                - triton-cache-loader
+                - health
+                - --policy
+                - strict
+            initialDelaySeconds: 10
+            periodSeconds: 60
+      volumes:
+        - name: nvme-triton-cache
+          hostPath:
+            path: /mnt/nvme/triton-cache
+            type: DirectoryOrCreate
+        - name: nvme-triton-store
+          hostPath:
+            path: /mnt/nvme/triton-cache-store
+            type: DirectoryOrCreate
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: triton-inference-worker
+  namespace: ml-serving
+  labels:
+    app.kubernetes.io/name: triton-inference-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: triton-inference-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: triton-inference-worker
+    spec:
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      # InitContainer guarantees node-local NVMe TRITON_CACHE_DIR is hydrated and
+      # strictly verified for this Pod's exact allocated GPU arch & SM count
+      # before the inference container starts.
+      initContainers:
+        - name: prewarm-triton-cache
+          image: triton-serving:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -lc
+            - |
+              set -euo pipefail
+              triton-cache-loader preload \
+                --store "${TRITON_CACHE_LOADER_STORE}" \
+                --cache-dir "${TRITON_CACHE_DIR}" \
+                --remote "${TRITON_CACHE_LOADER_REMOTE}"
+              triton-cache-loader health --policy strict --json
+          envFrom:
+            - configMapRef:
+                name: triton-cache-loader-config
+          env:
+            - name: TRITON_CACHE_LOADER_MODE
+              value: "fail_on_miss"
+            - name: TRITON_CACHE_LOADER_SYNC_POLICY
+              value: "strict"
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: nvme-triton-cache
+              mountPath: /mnt/nvme/triton-cache
+            - name: nvme-triton-store
+              mountPath: /mnt/nvme/triton-cache-store
+      containers:
+        - name: inference
+          image: triton-serving:latest
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "your_serving_app"]
+          envFrom:
+            - configMapRef:
+                name: triton-cache-loader-config
+          env:
+            - name: TRITON_CACHE_MANAGER
+              value: "triton_cache_loader.hooks.triton_manager:ArchSyncedCacheManager"
+            - name: TRITON_CACHE_LOADER_MODE
+              value: "fail_on_miss"
+            - name: TRITON_CACHE_LOADER_SYNC_POLICY
+              value: "strict"
+            # InitContainer already hydrated & verified TRITON_CACHE_DIR; keep runtime read-only
+            - name: TRITON_CACHE_LOADER_AUTO_PRELOAD
+              value: "0"
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: nvme-triton-cache
+              mountPath: /mnt/nvme/triton-cache
+              readOnly: true
+            - name: nvme-triton-store
+              mountPath: /mnt/nvme/triton-cache-store
+              readOnly: true
+      volumes:
+        - name: nvme-triton-cache
+          hostPath:
+            path: /mnt/nvme/triton-cache
+            type: DirectoryOrCreate
+        - name: nvme-triton-store
+          hostPath:
+            path: /mnt/nvme/triton-cache-store
+            type: DirectoryOrCreate

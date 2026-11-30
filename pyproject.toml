@@ -1,0 +1,68 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "triton-cache-loader"
+version = "0.1.0"
+description = "Architecture-synchronized Triton autotuning & kernel cache preloader with single-shot execution health checks for GPU and CPU systems."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "Abhishek Ghosh", email = "160272247+Codenuclei@users.noreply.github.com" }]
+keywords = ["triton", "mlops", "gpu", "autotune", "cuda", "rocm", "ascend", "cache", "inference"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: System :: Distributed Computing",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/Codenuclei/triton-cache-loader"
+Repository = "https://github.com/Codenuclei/triton-cache-loader"
+Issues = "https://github.com/Codenuclei/triton-cache-loader/issues"
+Changelog = "https://github.com/Codenuclei/triton-cache-loader/blob/main/CHANGELOG.md"
+
+[project.scripts]
+triton-cache-loader = "triton_cache_loader.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/triton_cache_loader"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/_triton_cache_loader_hook.pth" = "_triton_cache_loader_hook.pth"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/",
+    "tests/",
+    "docs/",
+    "deploy/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "pyproject.toml",
+]
+exclude = [
+    ".venv/",
+    ".pytest_cache/",
+    "dist/",
+    "**/__pycache__/",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

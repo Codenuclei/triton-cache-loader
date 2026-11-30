@@ -1,0 +1,1 @@
+import os as _os; _os.environ.get("TRITON_CACHE_LOADER_DISABLE") != "1" and __import__("triton_cache_loader.hooks.import_hook").hooks.import_hook.install_lazy_hook()
