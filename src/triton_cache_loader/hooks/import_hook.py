@@ -46,12 +46,23 @@ def _trigger_triton_preload(config: Optional[Any] = None) -> None:
 
     cfg = config if config is not None else LoaderConfig.from_env()
     os.environ.setdefault("TRITON_CACHE_DIR", str(cfg.triton_cache_dir))
-    os.environ.setdefault(
-        "TRITON_CACHE_MANAGER",
-        "triton_cache_loader.hooks.triton_manager:ArchSyncedCacheManager",
-    )
+    if os.environ.get("TRITON_CACHE_LOADER_NO_MANAGER") != "1":
+        os.environ.setdefault(
+            "TRITON_CACHE_MANAGER",
+            "triton_cache_loader.hooks.triton_manager:ArchSyncedCacheManager",
+        )
     if cfg.auto_preload_on_import:
-        PreloadEngine(cfg).preload()
+        # Guard CUDA driver probing during `import triton` so parent processes stay fork-safe
+        # (prevents poisoning fork()-based vLLM V1 EngineCore / PyTorch worker subprocesses).
+        prev = os.environ.get("TRITON_CACHE_LOADER_IN_IMPORT_HOOK")
+        os.environ["TRITON_CACHE_LOADER_IN_IMPORT_HOOK"] = "1"
+        try:
+            PreloadEngine(cfg).preload()
+        finally:
+            if prev is None:
+                os.environ.pop("TRITON_CACHE_LOADER_IN_IMPORT_HOOK", None)
+            else:
+                os.environ["TRITON_CACHE_LOADER_IN_IMPORT_HOOK"] = prev
 
 
 class TritonImportFinder:

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "triton-cache-loader"
-version = "0.1.0"
+version = "0.1.1"
 description = "Architecture-synchronized Triton autotuning & kernel cache preloader with single-shot execution health checks for GPU and CPU systems."
 readme = "README.md"
 license = "Apache-2.0"

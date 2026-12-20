@@ -111,6 +111,48 @@ def _match_nvidia_uuid(token: str, uuid_map: Dict[str, int]) -> Optional[int]:
     return None
 
 
+def _probe_nvidia_cu_attrs_isolated(
+    cuda_candidates: Sequence[str],
+    cu_ordinals: Sequence[int],
+) -> Dict[int, Tuple[int, int, int, int, int, int]]:
+    """Query CUDA driver device attributes in a throwaway subprocess so the parent stays fork-safe."""
+    if not cu_ordinals:
+        return {}
+    helper = (
+        "import ctypes, json, platform\n"
+        f"cands = {list(cuda_candidates)!r}\n"
+        f"ords = {list(cu_ordinals)!r}\n"
+        "loader = ctypes.WinDLL if platform.system() == 'Windows' else ctypes.CDLL\n"
+        "cu = None\n"
+        "for c in cands:\n"
+        "    try:\n"
+        "        cu = loader(c); break\n"
+        "    except OSError:\n"
+        "        pass\n"
+        "out = {}\n"
+        "if cu is not None and cu.cuInit(0) == 0:\n"
+        "    for o in ords:\n"
+        "        d = ctypes.c_int()\n"
+        "        if cu.cuDeviceGet(ctypes.byref(d), o) == 0:\n"
+        "            v = ctypes.c_int()\n"
+        "            def g(attr):\n"
+        "                return int(v.value) if cu.cuDeviceGetAttribute(ctypes.byref(v), attr, d) == 0 else 0\n"
+        "            out[str(o)] = [g(16), g(10) or 32, g(38), g(81), g(75), g(76)]\n"
+        "print(json.dumps(out))\n"
+    )
+    try:
+        raw = subprocess.check_output(
+            [sys.executable, "-c", helper],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=3.0,
+        )
+        data = json.loads(raw.strip().splitlines()[-1])
+        return {int(k): tuple(int(x) for x in vals) for k, vals in data.items()}
+    except Exception:
+        return {}
+
+
 def _probe_nvidia_ctypes() -> Optional[List[GPUDeviceInfo]]:
     nvml_candidates = (
         [r"C:\Windows\System32\nvml.dll", "nvml.dll"]
@@ -130,8 +172,16 @@ def _probe_nvidia_ctypes() -> Optional[List[GPUDeviceInfo]]:
     if nvml.nvmlInit_v2() != 0:
         return None
 
-    cu = _load_shared_lib(cuda_candidates)
     cu_ready = False
+    use_isolated_cu = (
+        os.environ.get("TRITON_CACHE_LOADER_NO_CUINIT") != "1"
+        and os.environ.get("TRITON_CACHE_LOADER_IN_IMPORT_HOOK") == "1"
+    )
+    allow_inproc_cu = (
+        os.environ.get("TRITON_CACHE_LOADER_NO_CUINIT") != "1"
+        and not use_isolated_cu
+    )
+    cu = _load_shared_lib(cuda_candidates) if allow_inproc_cu else None
     if cu is not None:
         try:
             cu_ready = cu.cuInit(0) == 0
@@ -202,6 +252,14 @@ def _probe_nvidia_ctypes() -> Optional[List[GPUDeviceInfo]]:
                         else:
                             resolved_targets.append((len(resolved_targets), mig_handle, tok))
 
+        isolated_cu_attrs: Dict[int, Tuple[int, int, int, int, int, int]] = {}
+        if use_isolated_cu and resolved_targets:
+            cu_ords = [
+                (logical_idx if tokens is not None else phys_idx)
+                for logical_idx, (phys_idx, _, _) in enumerate(resolved_targets)
+            ]
+            isolated_cu_attrs = _probe_nvidia_cu_attrs_isolated(cuda_candidates, cu_ords)
+
         devices: List[GPUDeviceInfo] = []
         for logical_idx, (phys_idx, pre_handle, pre_uuid) in enumerate(resolved_targets):
             if pre_handle is not None:
@@ -250,11 +308,15 @@ def _probe_nvidia_ctypes() -> Optional[List[GPUDeviceInfo]]:
             warp_size = 32
             l2_bytes = 0
             shmem_per_sm = 0
-            if cu_ready and cu is not None:
+            cu_ordinal = logical_idx if tokens is not None else phys_idx
+            if cu_ordinal in isolated_cu_attrs:
+                sm_count, warp_size, l2_bytes, shmem_per_sm, iso_maj, iso_min = isolated_cu_attrs[cu_ordinal]
+                if cc_maj.value == 0 and iso_maj > 0:
+                    cc_maj.value, cc_min.value = iso_maj, iso_min
+            elif cu_ready and cu is not None:
                 cu_dev = ctypes.c_int()
                 # When CUDA_VISIBLE_DEVICES is set, the CUDA Driver API enumerates ONLY visible
                 # devices 0..N-1 by logical index, not physical index.
-                cu_ordinal = logical_idx if tokens is not None else phys_idx
                 if cu.cuDeviceGet(ctypes.byref(cu_dev), cu_ordinal) == 0:
                     val = ctypes.c_int()
                     # CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 16

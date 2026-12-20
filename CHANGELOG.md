@@ -5,6 +5,12 @@ All notable changes to `triton-cache-loader` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-21
+
+### Fixed
+- **Triton 3.8+ `TRITON_CACHE_MANAGER` strict subclass check (`triton/knobs.py`):** `ArchSyncedCacheManager` and `ArchArtifactRemoteBackend` now inherit directly from `triton.runtime.cache.CacheManager` and `RemoteCacheBackend` when Triton is installed (keeping zero runtime dependencies and falling back cleanly to `object` when Triton is absent).
+- **Fork-safety on `import triton` (`vLLM V1 EngineCore`):** Skip `cuInit(0)` ctypes CUDA driver initialization during the import-time preload hook (`TRITON_CACHE_LOADER_IN_IMPORT_HOOK=1`) so parent processes never poison `fork()`-based worker subprocesses (`RuntimeError: CUDA driver initialization failed`). Also added `TRITON_CACHE_LOADER_NO_CUINIT=1` and `TRITON_CACHE_LOADER_NO_MANAGER=1` escape hatches.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

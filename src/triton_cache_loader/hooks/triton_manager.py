@@ -18,6 +18,18 @@ from triton_cache_loader.engine.exceptions import CacheMissError
 from triton_cache_loader.probe import probe_system
 from triton_cache_loader.store import LocalBundleStore
 
+# Triton 3.8+ enforces strict subclass checks on TRITON_CACHE_MANAGER in triton/knobs.py.
+# Inherit from Triton's base classes when Triton is installed while keeping zero runtime deps.
+try:
+    from triton.runtime.cache import CacheManager as _TritonCacheManager  # type: ignore
+except Exception:
+    _TritonCacheManager = object
+
+try:
+    from triton.runtime.cache import RemoteCacheBackend as _TritonRemoteCacheBackend  # type: ignore
+except Exception:
+    _TritonRemoteCacheBackend = object
+
 _WRITE_LOCKS_GUARD = threading.Lock()
 _WRITE_LOCKS: Dict[str, List[Any]] = {}
 
@@ -104,7 +116,7 @@ def _atomic_write(target: Path, data: Union[bytes, bytearray, str], binary: bool
             raise
 
 
-class ArchSyncedCacheManager:
+class ArchSyncedCacheManager(_TritonCacheManager):
     """Triton CacheManager enforcing single-shot arch-sync health checks and CacheMode policies."""
 
     def __init__(self, key: str, override: bool = False, dump: bool = False) -> None:
@@ -233,7 +245,7 @@ class ArchSyncedCacheManager:
         self.put(json.dumps(group, indent=2, sort_keys=True), filename, binary=False)
 
 
-class ArchArtifactRemoteBackend:
+class ArchArtifactRemoteBackend(_TritonRemoteCacheBackend):
     """Triton RemoteCacheBackend backed by TRITON_CACHE_DIR and LocalBundleStore."""
 
     def __init__(self, key: str) -> None:

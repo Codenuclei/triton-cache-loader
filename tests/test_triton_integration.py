@@ -309,3 +309,88 @@ def test_pth_zero_touch_auto_activation_in_isolated_subprocess(tmp_path: Path) -
     )
     assert payload["metrics"]["healthcheck_runs_total"] == 1
     assert payload["metrics"]["autotune_prevented_total"] == 1
+
+
+def test_arch_synced_cache_manager_subclasses_triton_cache_manager(tmp_path: Path) -> None:
+    """Verify Triton 3.8+ strict knobs.py CacheManager subclass check passes."""
+    mock_site = tmp_path / "mock_triton_cm"
+    triton_rt = mock_site / "triton" / "runtime"
+    triton_rt.mkdir(parents=True)
+    (mock_site / "triton" / "__init__.py").write_text("", encoding="utf-8")
+    (triton_rt / "__init__.py").write_text("", encoding="utf-8")
+    (triton_rt / "cache.py").write_text(
+        "class CacheManager:\n    pass\nclass RemoteCacheBackend:\n    pass\n",
+        encoding="utf-8",
+    )
+
+    script = (
+        "import json\n"
+        "from triton.runtime.cache import CacheManager, RemoteCacheBackend\n"
+        "from triton_cache_loader.hooks.triton_manager import ArchSyncedCacheManager, ArchArtifactRemoteBackend\n"
+        "print(json.dumps({\n"
+        "    'cm': issubclass(ArchSyncedCacheManager, CacheManager),\n"
+        "    'rb': issubclass(ArchArtifactRemoteBackend, RemoteCacheBackend),\n"
+        "}))\n"
+    )
+    env = os.environ.copy()
+    env["TRITON_CACHE_LOADER_DISABLE"] = "1"
+    env["PYTHONPATH"] = str(mock_site) + os.pathsep + env.get("PYTHONPATH", "")
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["cm"] is True
+    assert payload["rb"] is True
+
+
+def test_import_hook_skips_cuinit_and_respects_no_manager_flag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify _trigger_triton_preload sets fork-safe guard and honors NO_MANAGER=1."""
+    from triton_cache_loader.hooks import import_hook
+    from triton_cache_loader.probe import gpu as gpu_probe
+
+    captured = {}
+
+    class FakePreloadEngine:
+        def __init__(self, cfg) -> None:
+            self.cfg = cfg
+
+        def preload(self) -> None:
+            captured["in_hook"] = os.environ.get("TRITON_CACHE_LOADER_IN_IMPORT_HOOK")
+
+    import triton_cache_loader.engine as eng_mod
+
+    monkeypatch.setattr(eng_mod, "PreloadEngine", FakePreloadEngine)
+    monkeypatch.delenv("TRITON_CACHE_LOADER_DISABLE", raising=False)
+    monkeypatch.delenv("TRITON_CACHE_MANAGER", raising=False)
+    monkeypatch.setenv("TRITON_CACHE_LOADER_NO_MANAGER", "1")
+    monkeypatch.delenv("TRITON_CACHE_LOADER_IN_IMPORT_HOOK", raising=False)
+
+    cfg = LoaderConfig(store_dir=tmp_path / "s", triton_cache_dir=tmp_path / "c", auto_preload_on_import=True)
+    import_hook._trigger_triton_preload(cfg)
+
+    assert captured["in_hook"] == "1"
+    assert "TRITON_CACHE_LOADER_IN_IMPORT_HOOK" not in os.environ
+    assert "TRITON_CACHE_MANAGER" not in os.environ
+
+    # Verify cuInit path is skipped cleanly when IN_IMPORT_HOOK=1
+    load_calls = []
+    orig_load = gpu_probe._load_shared_lib
+
+    def spy_load(cands):
+        load_calls.append(tuple(cands))
+        if any("cuda" in c.lower() for c in cands):
+            raise AssertionError("libcuda must not be loaded when IN_IMPORT_HOOK=1")
+        return None
+
+    monkeypatch.setattr(gpu_probe, "_load_shared_lib", spy_load)
+    monkeypatch.setenv("TRITON_CACHE_LOADER_IN_IMPORT_HOOK", "1")
+    assert gpu_probe._probe_nvidia_ctypes() is None
+    monkeypatch.setattr(gpu_probe, "_load_shared_lib", orig_load)
